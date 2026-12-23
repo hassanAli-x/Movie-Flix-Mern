@@ -1,4 +1,4 @@
-const User = require("../../models/User");
+const User = require("../models/User");
 const { favoriteSchema } = require("../utils/validators");
 const { z } = require("zod");
 

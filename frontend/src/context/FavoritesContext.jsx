@@ -1,15 +1,14 @@
 import { createContext, useContext, useState, useEffect } from "react";
 import { useAuth } from "./AuthContext";
+import { API_URL } from "../utils/api";
 
 const FavoritesContext = createContext(null);
-const API_URL = import.meta.env.VITE_API_URL;
 
 export function FavoritesProvider({ children }) {
   const { user } = useAuth();
   const [favorites, setFavorites] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  // Load favorites from backend whenever the logged-in user changes
   useEffect(() => {
     async function loadFavorites() {
       if (!user) {
@@ -18,10 +17,9 @@ export function FavoritesProvider({ children }) {
         return;
       }
 
-      const token = localStorage.getItem("token");
       try {
         const res = await fetch(`${API_URL}/api/favorites`, {
-          headers: { Authorization: `Bearer ${token}` },
+          credentials: "include",
         });
         if (!res.ok) throw new Error("Failed to load favorites");
         const data = await res.json();
@@ -40,9 +38,6 @@ export function FavoritesProvider({ children }) {
   const toggleFavorite = async (movieId) => {
     if (!user) return;
 
-    const token = localStorage.getItem("token");
-
-    // optimistic update — flip it locally immediately, correct if backend disagrees
     const wasFavorite = favorites.includes(movieId);
     setFavorites((prev) =>
       wasFavorite ? prev.filter((id) => id !== movieId) : [...prev, movieId]
@@ -51,20 +46,17 @@ export function FavoritesProvider({ children }) {
     try {
       const res = await fetch(`${API_URL}/api/favorites/toggle`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ movieId }),
       });
 
       if (!res.ok) throw new Error("Failed to update favorite");
 
-      const data = await res.json(); // backend's authoritative favorites array
+      const data = await res.json();
       setFavorites(data);
     } catch (err) {
       console.error(err);
-      // revert optimistic update on failure
       setFavorites((prev) =>
         wasFavorite ? [...prev, movieId] : prev.filter((id) => id !== movieId)
       );
@@ -80,6 +72,7 @@ export function FavoritesProvider({ children }) {
   );
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useFavorites() {
   return useContext(FavoritesContext);
 }

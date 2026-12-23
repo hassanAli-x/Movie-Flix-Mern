@@ -14,6 +14,12 @@ const userSchema = new mongoose.Schema(
     verificationCodeExpires: { type: Number },
     verificationAttempts: { type: Number, default: 0 },
     lastCodeSentAt: { type: Number },
+
+    // password reset code
+    resetCodeHash: { type: String },
+    resetCodeExpires: { type: Number },
+    resetAttempts: { type: Number, default: 0 },
+    lastResetCodeSentAt: { type: Number },
   },
   { timestamps: true }
 );

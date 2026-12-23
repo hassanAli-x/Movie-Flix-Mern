@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import { LogOut } from "lucide-react";
+import { ArrowLeft, Film, Play, SlidersHorizontal, Star } from "lucide-react";
 import { useNavigate, Link } from "react-router-dom";
 import { Swiper, SwiperSlide } from "swiper/react";
 import { Navigation, Autoplay } from "swiper/modules";
@@ -8,8 +8,11 @@ import "swiper/css/navigation";
 
 import Navbar from "../components/Navbar";
 import MovieCard from "../components/MovieCard";
+import FreeMovieCard from "../components/FreeMovieCard";
+import TrailerModal from "../components/TrailerModal";
 import { useAuth } from "../context/AuthContext";
 import { useFavorites } from "../context/FavoritesContext";
+import { getFreeMovies } from "../services/freeMovies";
 import {
   getPopularMovies,
   searchMovies,
@@ -41,41 +44,43 @@ function Home() {
   const [searchQuery, setSearchQuery] = useState("");
 
   const [genres, setGenres] = useState([]);
-  const [selectedGenre, setSelectedGenre] = useState(""); // "" = all genres
+  const [selectedGenre, setSelectedGenre] = useState("");
   const [sortBy, setSortBy] = useState(DEFAULT_SORT);
 
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
+  const [showFreeMovies, setShowFreeMovies] = useState(false);
+  const [trailerMovie, setTrailerMovie] = useState(null);
   const [favoriteMovies, setFavoriteMovies] = useState([]);
   const [loadingFavorites, setLoadingFavorites] = useState(false);
 
   const observerRef = useRef(null);
+  const favoriteCacheRef = useRef(new Map());
 
   const isFiltered = selectedGenre !== "" || sortBy !== DEFAULT_SORT;
 
-  // Load the genre list once (if it fails, the page still works without filters)
+  const resetFeed = () => {
+    setMovies([]);
+    setPage(1);
+    setTotalPages(1);
+  };
+
   useEffect(() => {
     getGenres().then(setGenres).catch(() => {});
   }, []);
 
-  // Reset to page 1 whenever the search, genre, or sort changes
-  useEffect(() => {
-    setMovies([]);
-    setPage(1);
-    setTotalPages(1);
-  }, [searchQuery, selectedGenre, sortBy]);
-
-  // Fetch movies (skip entirely while viewing favorites)
   useEffect(() => {
     if (showFavoritesOnly) return;
 
-    let cancelled = false; // ignore responses from outdated requests
+    let cancelled = false;
 
     async function loadMovies() {
       page === 1 ? setLoading(true) : setLoadingMore(true);
       setError("");
       try {
         let data;
-        if (searchQuery) {
+        if (showFreeMovies) {
+          data = await getFreeMovies({ page, query: searchQuery });
+        } else if (searchQuery) {
           data = await searchMovies(searchQuery, page);
         } else if (selectedGenre !== "" || sortBy !== DEFAULT_SORT) {
           data = await discoverMovies({ page, genre: selectedGenre, sortBy });
@@ -84,9 +89,14 @@ function Home() {
         }
 
         if (cancelled) return;
-        setMovies((prev) => (page === 1 ? data.results : [...prev, ...data.results]));
+        setMovies((prev) => {
+          if (page === 1) return data.results;
+          const seen = new Set(prev.map((m) => m.id));
+          const fresh = data.results.filter((m) => !seen.has(m.id));
+          return [...prev, ...fresh];
+        });
         setTotalPages(data.total_pages);
-      } catch (err) {
+      } catch {
         if (!cancelled) setError("Couldn't load movies. Check your API key and connection.");
       } finally {
         if (!cancelled) {
@@ -96,41 +106,60 @@ function Home() {
       }
     }
 
-    const delay = setTimeout(loadMovies, page === 1 ? 400 : 0);
+    const delay = setTimeout(loadMovies, page === 1 && searchQuery ? 350 : 0);
     return () => {
       cancelled = true;
       clearTimeout(delay);
     };
-  }, [page, searchQuery, selectedGenre, sortBy, showFavoritesOnly]);
+  }, [page, searchQuery, selectedGenre, sortBy, showFavoritesOnly, showFreeMovies]);
 
-  // Fetch full details for each favorited movie ID whenever favorites view is opened
   useEffect(() => {
     if (!showFavoritesOnly) return;
 
+    let cancelled = false;
+
     async function loadFavoriteMovies() {
+      if (favorites.length === 0) {
+        setFavoriteMovies([]);
+        setLoadingFavorites(false);
+        return;
+      }
+
+      const missingIds = favorites.filter((id) => !favoriteCacheRef.current.has(id));
+      if (missingIds.length === 0) {
+        setFavoriteMovies(
+          favorites.map((id) => favoriteCacheRef.current.get(id)).filter(Boolean)
+        );
+        setLoadingFavorites(false);
+        return;
+      }
+
       setLoadingFavorites(true);
       setError("");
       try {
         const results = await Promise.all(
-          favorites.map((id) => getMovieById(id).catch(() => null))
+          missingIds.map((id) => getMovieById(id).catch(() => null))
         );
-        setFavoriteMovies(results.filter(Boolean));
-      } catch (err) {
-        setError("Couldn't load favorite movies.");
+        if (cancelled) return;
+        for (const movie of results) {
+          if (movie) favoriteCacheRef.current.set(movie.id, movie);
+        }
+        setFavoriteMovies(
+          favorites.map((id) => favoriteCacheRef.current.get(id)).filter(Boolean)
+        );
+      } catch {
+        if (!cancelled) setError("Couldn't load favorite movies.");
       } finally {
-        setLoadingFavorites(false);
+        if (!cancelled) setLoadingFavorites(false);
       }
     }
 
-    if (favorites.length === 0) {
-      setFavoriteMovies([]);
-      setLoadingFavorites(false);
-    } else {
-      loadFavoriteMovies();
-    }
+    loadFavoriteMovies();
+    return () => {
+      cancelled = true;
+    };
   }, [showFavoritesOnly, favorites]);
 
-  // IntersectionObserver for infinite scroll
   const lastMovieRef = useCallback(
     (node) => {
       if (loading || loadingMore || showFavoritesOnly) return;
@@ -147,174 +176,311 @@ function Home() {
     [loading, loadingMore, page, totalPages, showFavoritesOnly]
   );
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    await logout();
     navigate("/login");
   };
 
   const clearFilters = () => {
     setSelectedGenre("");
     setSortBy(DEFAULT_SORT);
+    resetFeed();
+  };
+
+  const goHome = () => {
+    setShowFreeMovies(false);
+    setShowFavoritesOnly(false);
+    setSearchQuery("");
+    setSelectedGenre("");
+    setSortBy(DEFAULT_SORT);
+    resetFeed();
+  };
+
+  const handleSearchChange = (q) => {
+    setSearchQuery(q);
+    if (!showFavoritesOnly) resetFeed();
+  };
+
+  const handleGenreChange = (genreId) => {
+    setSelectedGenre(genreId);
+    resetFeed();
+  };
+
+  const handleSortChange = (nextSort) => {
+    setSortBy(nextSort);
+    resetFeed();
   };
 
   const featuredMovies = movies.slice(0, 5);
-  const visibleMovies = showFavoritesOnly ? favoriteMovies : movies;
+  const filteredFavorites = searchQuery.trim()
+    ? favoriteMovies.filter((m) =>
+        m.title?.toLowerCase().includes(searchQuery.trim().toLowerCase())
+      )
+    : favoriteMovies;
+  const visibleMovies = showFavoritesOnly ? filteredFavorites : movies;
   const isLoadingCurrentView = showFavoritesOnly ? loadingFavorites : loading;
-  const showFilterBar = !searchQuery && !showFavoritesOnly;
+  const showFilterBar = !searchQuery && !showFavoritesOnly && !showFreeMovies;
+
+  const headingText = showFavoritesOnly
+    ? "My Favorites"
+    : showFreeMovies
+      ? searchQuery
+        ? `Free Movies matching "${searchQuery}"`
+        : "Free Full Movies"
+      : searchQuery
+        ? `Results for "${searchQuery}"`
+        : user?.name
+          ? `Welcome back, ${user.name}`
+          : "Trending Movies";
 
   return (
     <div className="min-h-screen bg-zinc-950">
-      <Navbar searchQuery={searchQuery} onSearchChange={setSearchQuery} />
+      <Navbar
+        searchQuery={searchQuery}
+        onSearchChange={handleSearchChange}
+        user={user}
+        favoritesCount={favorites.length}
+        showFavoritesOnly={showFavoritesOnly}
+        onToggleFavorites={() => {
+          setShowFreeMovies(false);
+          setShowFavoritesOnly((prev) => !prev);
+        }}
+        showFreeMovies={showFreeMovies}
+        onToggleFreeMovies={() => {
+          setShowFavoritesOnly(false);
+          setShowFreeMovies((prev) => !prev);
+          resetFeed();
+        }}
+        onGoHome={goHome}
+        onLogout={handleLogout}
+      />
 
-      {!searchQuery && !showFavoritesOnly && !isFiltered && featuredMovies.length > 0 && (
+      {!searchQuery && !showFavoritesOnly && !showFreeMovies && !isFiltered && featuredMovies.length > 0 && (
         <Swiper
           navigation={true}
           modules={[Navigation, Autoplay]}
-          autoplay={{ delay: 4000, disableOnInteraction: false }}
+          autoplay={{ delay: 4500, disableOnInteraction: false }}
           loop={true}
-          className="mySwiper h-[420px] w-full"
+          className="mySwiper h-[420px] sm:h-[480px] md:h-[520px] w-full"
         >
           {featuredMovies.map((movie) => (
             <SwiperSlide key={movie.id}>
-              <Link to={`/movie/${movie.id}`} className="relative block h-full w-full">
+              <div className="relative h-full w-full">
                 <img
                   src={getPosterUrl(movie.backdrop_path || movie.poster_path)}
                   alt={movie.title}
                   className="h-full w-full object-cover"
                 />
-                <div className="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/40 to-transparent" />
-                <div className="absolute bottom-8 left-8 max-w-lg">
-                  <h2 className="text-3xl md:text-4xl font-bold text-white mb-2">
-                    {movie.title}
-                  </h2>
-                  <p className="text-zinc-300 text-sm md:text-base line-clamp-2">
-                    {movie.overview}
-                  </p>
+                <div className="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/50 to-transparent" />
+                <div className="absolute inset-0 bg-gradient-to-r from-zinc-950/90 via-zinc-950/40 to-transparent" />
+
+                <div className="absolute inset-0 max-w-7xl mx-auto px-6 flex items-end pb-12">
+                  <div className="max-w-xl space-y-3">
+                    <div className="flex items-center gap-2.5 text-xs font-semibold">
+                      <span className="px-2.5 py-1 rounded-full bg-red-600/20 border border-red-500/40 text-red-400 uppercase tracking-wider">
+                        Featured
+                      </span>
+                      {movie.release_date && (
+                        <span className="text-zinc-300">{movie.release_date.slice(0, 4)}</span>
+                      )}
+                      {movie.vote_average > 0 && (
+                        <span className="flex items-center gap-1 text-amber-400">
+                          <Star size={13} className="fill-amber-400" />
+                          {movie.vote_average.toFixed(1)}
+                        </span>
+                      )}
+                    </div>
+
+                    <h2 className="text-3xl sm:text-4xl md:text-5xl font-bold text-white leading-tight">
+                      {movie.title}
+                    </h2>
+
+                    <p className="text-zinc-300 text-sm sm:text-base line-clamp-2 leading-relaxed">
+                      {movie.overview}
+                    </p>
+
+                    <div className="pt-2 flex flex-wrap items-center gap-3">
+                      <button
+                        onClick={() => setTrailerMovie(movie)}
+                        className="inline-flex items-center gap-2 bg-red-600 hover:bg-red-500 text-white text-sm font-semibold px-5 py-2.5 rounded-xl shadow-lg shadow-red-600/25 transition"
+                      >
+                        <Play size={16} className="fill-white" />
+                        Watch Trailer
+                      </button>
+                      <Link
+                        to={`/movie/${movie.id}`}
+                        className="inline-flex items-center gap-2 bg-zinc-900/80 hover:bg-zinc-800 border border-white/15 text-white text-sm font-semibold px-5 py-2.5 rounded-xl backdrop-blur-md transition"
+                      >
+                        View Details
+                      </Link>
+                    </div>
+                  </div>
                 </div>
-              </Link>
+              </div>
             </SwiperSlide>
           ))}
         </Swiper>
       )}
 
-      <div className="px-6 py-8">
-        <div className="flex items-center justify-between mb-6">
-          <h1 className="text-2xl font-bold text-white">
-            Welcome{user?.name ? `, ${user.name}` : ""}
-          </h1>
-
-          <div className="flex items-center gap-4">
-            <button
-              onClick={() => setShowFavoritesOnly((prev) => !prev)}
-              className={`px-4 py-2 rounded-lg font-medium transition ${
-                showFavoritesOnly
-                  ? "bg-red-600 text-white"
-                  : "bg-zinc-800 text-zinc-300 hover:bg-zinc-700"
-              }`}
-            >
-              {showFavoritesOnly ? "Show All" : "My Favorites"}
-            </button>
-
-            <button
-              onClick={handleLogout}
-              className="flex items-center gap-2 bg-zinc-800 hover:bg-zinc-700 text-white px-4 py-2 rounded-lg transition"
-            >
-              <LogOut size={18} />
-              Logout
-            </button>
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-8">
+        <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
+          <div>
+            {(showFavoritesOnly || showFreeMovies) && (
+              <button
+                onClick={goHome}
+                className="inline-flex items-center gap-1.5 text-sm text-zinc-400 hover:text-white mb-2 transition"
+              >
+                <ArrowLeft size={15} />
+                Back to Home
+              </button>
+            )}
+            <h1 className="text-2xl sm:text-3xl font-bold text-white">{headingText}</h1>
+            {showFavoritesOnly && (
+              <p className="text-zinc-400 text-sm mt-1">
+                {favorites.length} {favorites.length === 1 ? "movie" : "movies"} saved to your list
+              </p>
+            )}
+            {showFreeMovies && (
+              <p className="text-zinc-400 text-sm mt-1">
+                Stream full-length public domain classics for free via Internet Archive
+              </p>
+            )}
           </div>
-        </div>
 
-        {showFilterBar && (
-          <div className="mb-8 space-y-4">
-            <div className="flex items-center justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <label htmlFor="sort" className="text-zinc-400 text-sm">
-                  Sort by
-                </label>
+          {showFilterBar && (
+            <div className="flex items-center gap-3">
+              {isFiltered && (
+                <button
+                  onClick={clearFilters}
+                  className="text-xs sm:text-sm text-red-400 hover:text-red-300 font-medium px-3 py-1.5 rounded-lg hover:bg-red-500/10 transition"
+                >
+                  Clear filters
+                </button>
+              )}
+
+              <div className="flex items-center gap-2 bg-zinc-900 border border-white/10 rounded-xl px-3 py-2">
+                <SlidersHorizontal size={15} className="text-zinc-400" />
                 <select
                   id="sort"
+                  aria-label="Sort movies"
                   value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value)}
-                  className="bg-zinc-800 text-white rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-red-500"
+                  onChange={(e) => handleSortChange(e.target.value)}
+                  className="bg-transparent text-sm text-white outline-none cursor-pointer"
                 >
                   {SORT_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
+                    <option key={opt.value} value={opt.value} className="bg-zinc-900">
                       {opt.label}
                     </option>
                   ))}
                 </select>
               </div>
-
-              {isFiltered && (
-                <button
-                  onClick={clearFilters}
-                  className="text-sm text-red-500 hover:text-red-400 transition"
-                >
-                  Clear filters
-                </button>
-              )}
             </div>
+          )}
+        </div>
 
-            {genres.length > 0 && (
-              <div className="flex gap-2 overflow-x-auto pb-2">
-                <button
-                  onClick={() => setSelectedGenre("")}
-                  className={`shrink-0 px-4 py-1.5 rounded-full text-sm font-medium transition ${
-                    selectedGenre === ""
-                      ? "bg-red-600 text-white"
-                      : "bg-zinc-800 text-zinc-300 hover:bg-zinc-700"
-                  }`}
-                >
-                  All
-                </button>
-                {genres.map((g) => (
-                  <button
-                    key={g.id}
-                    onClick={() => setSelectedGenre(g.id)}
-                    className={`shrink-0 px-4 py-1.5 rounded-full text-sm font-medium transition ${
-                      selectedGenre === g.id
-                        ? "bg-red-600 text-white"
-                        : "bg-zinc-800 text-zinc-300 hover:bg-zinc-700"
-                    }`}
-                  >
-                    {g.name}
-                  </button>
-                ))}
-              </div>
-            )}
+        {showFilterBar && genres.length > 0 && (
+          <div className="flex gap-2 overflow-x-auto no-scrollbar pb-4 mb-6">
+            <button
+              onClick={() => handleGenreChange("")}
+              className={`shrink-0 px-4 py-1.5 rounded-full text-sm font-medium border transition ${
+                selectedGenre === ""
+                  ? "bg-red-600 border-red-500 text-white shadow-md shadow-red-600/20"
+                  : "bg-zinc-900/80 border-white/10 text-zinc-300 hover:bg-zinc-800 hover:text-white"
+              }`}
+            >
+              All Genres
+            </button>
+            {genres.map((g) => (
+              <button
+                key={g.id}
+                onClick={() => handleGenreChange(g.id)}
+                className={`shrink-0 px-4 py-1.5 rounded-full text-sm font-medium border transition ${
+                  selectedGenre === g.id
+                    ? "bg-red-600 border-red-500 text-white shadow-md shadow-red-600/20"
+                    : "bg-zinc-900/80 border-white/10 text-zinc-300 hover:bg-zinc-800 hover:text-white"
+                }`}
+              >
+                {g.name}
+              </button>
+            ))}
           </div>
         )}
 
         {isLoadingCurrentView ? (
-          <p className="text-zinc-400 text-center mt-20">Loading movies...</p>
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5 sm:gap-6">
+            {Array.from({ length: 10 }).map((_, i) => (
+              <div
+                key={i}
+                className="bg-zinc-900/70 border border-white/5 rounded-2xl overflow-hidden animate-pulse"
+              >
+                <div className="w-full aspect-[2/3] bg-zinc-800" />
+                <div className="p-3.5 space-y-2">
+                  <div className="h-4 bg-zinc-800 rounded w-3/4" />
+                  <div className="h-3 bg-zinc-800 rounded w-1/3" />
+                </div>
+              </div>
+            ))}
+          </div>
         ) : error ? (
-          <p className="text-red-500 text-center mt-20">{error}</p>
+          <div className="text-center py-20 bg-zinc-900/40 border border-white/5 rounded-2xl">
+            <p className="text-red-400 font-medium">{error}</p>
+          </div>
         ) : visibleMovies.length === 0 ? (
-          <p className="text-zinc-400 text-center mt-20">
-            {showFavoritesOnly
-              ? "You haven't added any favorites yet."
-              : "No movies found."}
-          </p>
+          <div className="text-center py-20 bg-zinc-900/40 border border-white/5 rounded-2xl px-4">
+            <Film size={40} className="mx-auto text-zinc-600 mb-3" />
+            <p className="text-zinc-300 font-medium text-lg">
+              {showFavoritesOnly
+                ? "Your favorites list is empty"
+                : "No movies matched your search"}
+            </p>
+            <p className="text-zinc-500 text-sm mt-1 mb-5">
+              {showFavoritesOnly
+                ? "Tap the heart icon on any movie to save it here."
+                : "Try adjusting your search or clearing active filters."}
+            </p>
+            {(showFavoritesOnly || showFreeMovies || isFiltered || searchQuery) && (
+              <button
+                onClick={() => {
+                  setShowFavoritesOnly(false);
+                  setShowFreeMovies(false);
+                  setSearchQuery("");
+                  clearFilters();
+                }}
+                className="bg-red-600 hover:bg-red-500 text-white text-sm font-semibold px-5 py-2.5 rounded-xl transition"
+              >
+                Browse Popular Movies
+              </button>
+            )}
+          </div>
         ) : (
           <>
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-6">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5 sm:gap-6">
               {visibleMovies.map((movie, index) => {
                 const isLast = !showFavoritesOnly && index === visibleMovies.length - 1;
                 return (
                   <div key={movie.id} ref={isLast ? lastMovieRef : null}>
-                    <MovieCard movie={movie} />
+                    {showFreeMovies ? (
+                      <FreeMovieCard movie={movie} />
+                    ) : (
+                      <MovieCard movie={movie} onWatchTrailer={setTrailerMovie} />
+                    )}
                   </div>
                 );
               })}
             </div>
 
             {loadingMore && (
-              <p className="text-zinc-400 text-center mt-8">Loading more...</p>
+              <div className="flex justify-center mt-10">
+                <span className="text-zinc-400 text-sm px-4 py-2 rounded-full bg-zinc-900 border border-white/10">
+                  Loading more movies...
+                </span>
+              </div>
             )}
           </>
         )}
-      </div>
+      </main>
+
+      <TrailerModal movie={trailerMovie} onClose={() => setTrailerMovie(null)} />
     </div>
   );
 }

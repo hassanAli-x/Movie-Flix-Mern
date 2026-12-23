@@ -11,15 +11,14 @@ A full-stack movie discovery app built with the MERN stack. Browse trending movi
 
 ## ✨ Features
 
-- **Authentication** — signup/login with hashed passwords (bcrypt) and JWT-based sessions
-- **Email verification** — new accounts trigger a verification email via Resend (implemented and functional; not currently required to log in — see note below)
-- **Movie browsing** — live data from [TMDB](https://www.themoviedb.org/), with infinite scroll pagination
+- **Authentication** — signup/login with hashed passwords (bcrypt) and `httpOnly` cookie-based JWT sessions
+- **Email verification & Password reset** — 6-digit OTP verification and password reset codes sent via Brevo
+- **Movie browsing** — live data from [TMDB](https://www.themoviedb.org/) proxied and cached on the backend, with infinite scroll pagination, genre filtering, and sorting
 - **Search** — debounced live search across TMDB's full catalog
 - **Featured carousel** — Swiper-powered hero section highlighting trending titles
-- **Favorites** — save/remove movies per account, persisted in MongoDB (not just localStorage)
-- **Movie details** — full description, genre, rating, and poster for each title
-- **Protected routes** — Home and Movie Detail pages require authentication
-- **Responsive dark UI** — built with Tailwind CSS
+- **Favorites** — save/remove movies per account, persisted in MongoDB
+- **Movie details** — description, genre, rating, trailer, top cast, and poster for each title
+- **Responsive dark UI** — built with Tailwind CSS and skeleton loading states
 
 ---
 
@@ -37,7 +36,7 @@ A full-stack movie discovery app built with the MERN stack. Browse trending movi
 - MongoDB + Mongoose
 - JWT (jsonwebtoken)
 - bcryptjs
-- Resend (transactional email)
+- Brevo (transactional email)
 
 **External API**
 - [TMDB API](https://www.themoviedb.org/documentation/api) for movie data
@@ -57,19 +56,21 @@ movie-app/
 │   ├── src/
 │   │   ├── components/     # Navbar, MovieCard, ProtectedRoute
 │   │   ├── context/        # AuthContext, FavoritesContext
-│   │   ├── pages/          # Login, Signup, Home, MovieDetail, VerifyEmail
-│   │   ├── services/       # TMDB API calls
+│   │   ├── pages/          # Login, Signup, Home, MovieDetail, VerifyEmail, ForgotPassword
+│   │   ├── services/       # TMDB API client (backend proxy + fallback)
 │   │   └── App.jsx
 │   └── package.json
 └── backend/
-    ├── models/              # User schema
-    ├── middleware/          # JWT auth middleware
     ├── src/
-    │   ├── controllers/     # auth & favorites logic
-    │   ├── routes/          # auth & favorites routes
-    │   ├── utils/           # email sending
+    │   ├── config/          # MongoDB connection
+    │   ├── controllers/     # auth, favorites & movies logic
+    │   ├── middleware/      # JWT auth middleware
+    │   ├── models/          # User schema
+    │   ├── routes/          # auth, favorites & movies routes
+    │   ├── utils/           # email sending & Zod validators
     │   ├── app.js
     │   └── server.js
+    ├── tests/               # Node test suite
     └── package.json
 ```
 
@@ -81,7 +82,7 @@ movie-app/
 - Node.js installed
 - A free [MongoDB Atlas](https://www.mongodb.com/cloud/atlas) cluster
 - A free [TMDB API key](https://www.themoviedb.org/settings/api)
-- A free [Resend API key](https://resend.com) (optional — only needed for verification emails)
+- A free [Brevo](https://www.brevo.com/) account & API key (for verification & password reset emails)
 
 ### 1. Clone the repo
 ```bash
@@ -99,7 +100,10 @@ Create a `.env` file in `backend/`:
 ```
 MONGO_URI=your_mongodb_connection_string
 JWT_SECRET=your_random_secret_string
-RESEND_API_KEY=your_resend_api_key
+BREVO_API_KEY=your_brevo_api_key
+BREVO_SENDER_EMAIL=your_verified_sender_email
+BREVO_SENDER_NAME=MovieFlix
+TMDB_API_KEY=your_tmdb_api_key
 FRONTEND_URL=http://localhost:5173
 PORT=3000
 ```

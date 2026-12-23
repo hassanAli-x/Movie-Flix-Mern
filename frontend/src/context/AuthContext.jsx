@@ -1,17 +1,21 @@
 import { createContext, useContext, useState, useEffect } from "react";
+import { API_URL } from "../utils/api";
 
 const AuthContext = createContext(null);
 
-const API_URL = (import.meta.env.VITE_API_URL || "https://movie-flix-mern.onrender.com").replace(/\/+$/, "");
-
-async function postJson(path, body) {
+async function requestJson(path, method, body) {
   const res = await fetch(`${API_URL}/api/auth/${path}`, {
-    method: "POST",
+    method,
+    credentials: "include",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
   return { res, data };
+}
+
+function postJson(path, body) {
+  return requestJson(path, "POST", body);
 }
 
 export function AuthProvider({ children }) {
@@ -20,20 +24,13 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     async function loadUser() {
-      const token = localStorage.getItem("token");
-      if (!token) {
-        setLoading(false);
-        return;
-      }
-
       try {
         const res = await fetch(`${API_URL}/api/auth/me`, {
-          headers: { Authorization: `Bearer ${token}` },
+          credentials: "include",
         });
-        if (!res.ok) throw new Error("Session expired");
+        if (!res.ok) throw new Error("Not authenticated");
         setUser(await res.json());
-      } catch (err) {
-        localStorage.removeItem("token");
+      } catch {
         setUser(null);
       } finally {
         setLoading(false);
@@ -43,11 +40,10 @@ export function AuthProvider({ children }) {
     loadUser();
   }, []);
 
-  // Signup no longer logs the user in. They must verify the emailed code first.
   const signup = async ({ username, name, email, password }) => {
     const { res, data } = await postJson("signup", { username, name, email, password });
     if (!res.ok) throw new Error(data.message || "Signup failed");
-    return data; // { requiresVerification: true, email }
+    return data;
   };
 
   const login = async ({ email, password }) => {
@@ -60,15 +56,12 @@ export function AuthProvider({ children }) {
       throw err;
     }
 
-    localStorage.setItem("token", data.token);
     setUser(data.user);
   };
 
   const verifyCode = async ({ email, code }) => {
     const { res, data } = await postJson("verify-code", { email, code });
     if (!res.ok) throw new Error(data.message || "Verification failed");
-
-    localStorage.setItem("token", data.token);
     setUser(data.user);
   };
 
@@ -78,20 +71,75 @@ export function AuthProvider({ children }) {
     return data.message;
   };
 
-  const logout = () => {
-    localStorage.removeItem("token");
+  const forgotPassword = async (email) => {
+    const { res, data } = await postJson("forgot-password", { email });
+    if (!res.ok) throw new Error(data.message || "Could not send reset code");
+    return data.message;
+  };
+
+  const resetPassword = async ({ email, code, newPassword }) => {
+    const { res, data } = await postJson("reset-password", { email, code, newPassword });
+    if (!res.ok) throw new Error(data.message || "Could not reset password");
+    return data.message;
+  };
+
+  const logout = async () => {
+    try {
+      await fetch(`${API_URL}/api/auth/logout`, {
+        method: "POST",
+        credentials: "include",
+      });
+    } catch {
+      // ignore network errors on logout
+    }
+    setUser(null);
+  };
+
+  const updateProfile = async ({ name, username }) => {
+    const { res, data } = await requestJson("me", "PATCH", { name, username });
+    if (!res.ok) throw new Error(data.message || "Failed to update profile");
+    setUser(data);
+    return data;
+  };
+
+  const changePassword = async ({ currentPassword, newPassword }) => {
+    const { res, data } = await postJson("change-password", {
+      currentPassword,
+      newPassword,
+    });
+    if (!res.ok) throw new Error(data.message || "Failed to change password");
+    return data.message;
+  };
+
+  const deleteAccount = async (password) => {
+    const { res, data } = await requestJson("me", "DELETE", { password });
+    if (!res.ok) throw new Error(data.message || "Failed to delete account");
     setUser(null);
   };
 
   return (
     <AuthContext.Provider
-      value={{ user, loading, signup, login, verifyCode, resendCode, logout }}
+      value={{
+        user,
+        loading,
+        signup,
+        login,
+        verifyCode,
+        resendCode,
+        forgotPassword,
+        resetPassword,
+        updateProfile,
+        changePassword,
+        deleteAccount,
+        logout,
+      }}
     >
       {children}
     </AuthContext.Provider>
   );
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useAuth() {
   return useContext(AuthContext);
 }
